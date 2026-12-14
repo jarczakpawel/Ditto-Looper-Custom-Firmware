@@ -1,0 +1,87 @@
+name: Build Ditto GUI Flashers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows
+          - os: macos-15-intel
+            platform: macOS-Intel
+          - os: macos-15
+            platform: macOS-Apple-Silicon
+          - os: ubuntu-22.04
+            platform: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r flasher/requirements.txt
+      - name: Build Windows flasher
+        if: runner.os == 'Windows'
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name DittoFlasher --hidden-import mido.backends.rtmidi --add-data "flasher/firmware.syx:." flasher/ditto_flasher.py
+      - name: Build macOS flasher
+        if: runner.os == 'macOS'
+        run: python -m PyInstaller --clean --noconfirm --onedir --windowed --name DittoFlasher --osx-bundle-identifier org.dittolooper.customflasher --hidden-import mido.backends.rtmidi --add-data "flasher/firmware.syx:." flasher/ditto_flasher.py
+      - name: Package macOS flasher
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/DittoFlasher.app "dist/DittoFlasher-${{ matrix.platform }}.zip"
+      - name: Build Linux flasher
+        if: runner.os == 'Linux'
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name DittoFlasher --hidden-import mido.backends.rtmidi --add-data "flasher/firmware.syx:." flasher/ditto_flasher.py
+      - name: Package Linux flasher
+        if: runner.os == 'Linux'
+        run: tar -czf dist/DittoFlasher-Linux-x86_64.tar.gz -C dist DittoFlasher
+      - name: Upload Windows flasher
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DittoFlasher-Windows
+          path: dist/DittoFlasher.exe
+          if-no-files-found: error
+      - name: Upload macOS flasher
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DittoFlasher-${{ matrix.platform }}
+          path: dist/DittoFlasher-${{ matrix.platform }}.zip
+          if-no-files-found: error
+      - name: Upload Linux flasher
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DittoFlasher-Linux
+          path: dist/DittoFlasher-Linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: DittoFlasher-*
+          path: release
+          merge-multiple: true
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${GITHUB_REF_NAME}" release/* --verify-tag --title "${GITHUB_REF_NAME}" --notes "Ditto Looper Custom Firmware 2.0.00 Build 401. GUI flashers for Windows, macOS (Intel and Apple Silicon), and Linux. macOS applications are unsigned."
